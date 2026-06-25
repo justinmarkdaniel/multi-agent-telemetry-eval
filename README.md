@@ -31,7 +31,7 @@ python test_client.py
 
 The test simulation sends 4 spans representing a customer support flow. Watch the dashboard populate and the PII detection flag the responder's API key leak.
 
-## What This Demonstrates
+## Additional Features
 
 - **Async Patterns**: Background evaluation thread + WebSocket broadcasting
 - **Structured Tracing**: Parent-span relationships and span-level metadata (tokens, cost, status)
