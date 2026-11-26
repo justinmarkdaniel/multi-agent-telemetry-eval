@@ -1,40 +1,111 @@
-# Multi-Agent Telemetry & Eval Platform
+# Multi-agent telemetry & online evaluation
 
-Real-time observability and safety evaluation for multi-agent LLM systems. Captures span-level traces across agent calls, runs background evaluations (PII guardrails, groundedness, latency), and exposes everything via a live-updating dashboard.
+Tracing and live evaluation for multi-agent LLM systems. Agents report spans (planner,
+retriever, tool call, LLM call) as they start and finish. The server assembles them into a
+tree, runs evaluators on each finished span in the background, and streams everything to a
+dashboard over a WebSocket.
 
-## Why This Matters
+![Dashboard](docs/dashboard.png)
 
-Multi-agent systems are hard to debug. This platform captures the execution graph (planner → retriever → responder), tracks tokens and cost per step, and runs safety checks asynchronously. At a glance, you see *why* the system behaved the way it did—and where it failed safety checks.
+## What it does
 
-## Architecture
+- **Span trees.** Spans link by `parent_span_id` and render as a nested tree. A span is sent
+  again when it finishes, and the latest version replaces the old one (and its stale
+  evaluations).
+- **Online evaluation, off the request path.** Ingest returns `202` immediately. Evaluators
+  run afterwards in a worker thread, so a slow evaluator (an LLM judge, say) never blocks
+  ingestion or the event loop. Results computed against a span that changed mid-evaluation
+  are discarded.
+- **Live dashboard.** A snapshot on connect, then a push on every update and every finished
+  evaluation, with automatic reconnect. Links like `/#<trace_id>` deep-link to a trace.
 
-- **Span Tracing**: Hierarchical parent-child relationship capturing agent execution order
-- **Live Updates**: WebSocket connection broadcasts trace updates in real-time
-- **Background Evals**: Async evaluation thread runs guardrails, groundedness scoring, and latency checks without blocking the ingest path
-- **In-Memory State**: Fast iteration during development; swap for Postgres/DynamoDB in production
+### Evaluators
 
-The evaluations are intentionally simple (regex PII detection, heuristic groundedness) to signal the *pattern*—production systems extend these with LLM-as-a-judge.
+| Evaluator | Applies to | Checks |
+|---|---|---|
+| `sensitive_data` | any span with output | private keys, AWS keys, JWTs, `api_key=…`-style credentials, Luhn-valid card numbers, SSNs, emails. Reports *what kind* was found and never echoes the value |
+| `groundedness` | LLM / agent spans in a trace with retrieval | share of the answer's content words found in retrieved context plus the user's input. Lists the unsupported terms |
+| `latency` | any finished span | duration against a per-kind budget (retrieval 1 s, tool 5 s, LLM 10 s, agent 30 s) |
 
-## Quick Start
+These are deliberately cheap and deterministic, so they can run on every span. The
+groundedness check is lexical. It is good at catching invented identifiers, numbers and
+names, which are the costly hallucinations in tool-using agents, but it cannot judge
+paraphrase. Anything implementing the `Evaluator` protocol plugs in, including an
+LLM-as-judge:
 
-```bash
-pip install -r requirements.txt
+```python
+class Evaluator(Protocol):
+    name: str
 
-# Terminal 1: Start server
-uvicorn app:app --reload
+    def evaluate(self, span: Span, trace: Sequence[Span]) -> EvalResult | None: ...
 
-# Terminal 2: Run test simulation
-python test_client.py
 
-# Open browser to http://localhost:8000
+app = create_app(evaluators=[*evaluators.default(), MyJudge()])
 ```
 
-The test simulation sends 4 spans representing a customer support flow. Watch the dashboard populate and the PII detection flag the responder's API key leak.
+## Run it
 
-## Additional Features
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
 
-- **Async Patterns**: Background evaluation thread + WebSocket broadcasting
-- **Structured Tracing**: Parent-span relationships and span-level metadata (tokens, cost, status)
-- **Safety by Design**: Evaluation checks run on every completed span (guardrails, groundedness, latency)
-- **Production-Ready Observability**: Token accounting + cost estimation at span granularity
-- **Frontend Competence**: Real-time updates, responsive UI, status indicators
+uvicorn agent_telemetry.main:app           # then open http://localhost:8000
+python examples/simulate_agent_run.py      # in another terminal
+```
+
+The simulation sends a planner → order lookup → responder run. The responder leaks a
+credential and invents a delivery day, so `sensitive_data` and `groundedness` fail on that
+span.
+
+## API
+
+`POST /api/traces`: create a trace or upsert spans into it.
+
+```json
+{
+  "trace_id": "8f0c…",
+  "name": "Support: order status",
+  "spans": [{
+    "span_id": "a1", "parent_span_id": "p1", "name": "Responder", "kind": "llm",
+    "status": "completed", "start_time": 1732600000.1, "end_time": 1732600001.4,
+    "input": {"task": "…"}, "output": "…",
+    "input_tokens": 180, "output_tokens": 45, "cost_usd": 0.0004
+  }]
+}
+```
+
+`GET /api/traces` lists traces (most recent first), `GET /api/traces/{id}` returns one
+trace, and `WS /ws` streams snapshots and updates.
+
+## Design
+
+```
+src/agent_telemetry/
+  models.py        pydantic schema: Span, SpanRecord, TraceOut, EvalResult
+  store.py         bounded in-memory store (LRU eviction), summaries
+  evaluators/      one module per evaluator + the Evaluator protocol
+  evaluation.py    runs evaluators; a crashing evaluator becomes a warning, not a lost span
+  broadcaster.py   WebSocket fan-out, dropping dead clients
+  app.py           FastAPI app factory: routes, background evaluation, static dashboard
+  static/          dashboard (vanilla JS; trace data is only ever inserted as text)
+```
+
+All store access happens on the event loop, and store methods never await, so the store
+needs no lock. Only the evaluators leave the loop, and they work on immutable span
+snapshots.
+
+**Limits.** Storage is in memory and capped at 1,000 traces, so swap `TraceStore` for a
+database to persist. There is no authentication, so run it on a trusted network or behind
+an auth proxy. Span format is this project's own. Mapping OpenTelemetry GenAI spans onto it
+is a natural next step.
+
+## Tests
+
+```bash
+pytest
+ruff check . && mypy
+```
+
+Covers each detector (and its false-positive guards), groundedness scoring and its context
+rules, stale-evaluation handling, summaries and eviction, and the API end to end, including
+an evaluation result arriving over the WebSocket.

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Telemetry</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <header class="sidebar-header"><h1>Agent telemetry</h1></header>
+    <ul id="trace-list" class="trace-list" aria-label="Traces"></ul>
+  </aside>
+
+  <main class="main">
+    <header class="main-header">
+      <h2 id="trace-title">Select a trace</h2>
+      <span id="connection" class="connection" data-state="connecting">Connecting…</span>
+    </header>
+
+    <section class="stats" aria-label="Trace summary">
+      <div class="stat"><span class="label">Duration</span><span class="value" id="stat-duration">–</span></div>
+      <div class="stat"><span class="label">Tokens</span><span class="value" id="stat-tokens">–</span></div>
+      <div class="stat"><span class="label">Cost</span><span class="value" id="stat-cost">–</span></div>
+      <div class="stat"><span class="label">Failed evals</span><span class="value" id="stat-evals">–</span></div>
+    </section>
+
+    <section class="panels">
+      <div class="panel">
+        <h3 class="panel-header">Spans</h3>
+        <ul id="span-tree" class="panel-body span-tree"></ul>
+      </div>
+      <div class="panel">
+        <h3 class="panel-header">Details</h3>
+        <div id="span-details" class="panel-body">
+          <p class="muted">Select a span.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
